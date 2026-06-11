@@ -21,6 +21,7 @@ const (
 	APIType_OpenAIResponses   = "openai-responses"
 	APIType_OpenAIChat        = "openai-chat"
 	APIType_GoogleGemini      = "google-gemini"
+	APIType_E2EFake           = "e2e-fake"
 )
 
 const (
@@ -197,6 +198,8 @@ type UIMessageDataToolUse struct {
 	ToolName            string `json:"toolname"`
 	ToolDesc            string `json:"tooldesc"`
 	Status              string `json:"status"`
+	TraceId             string `json:"traceid,omitempty"`
+	ChatId              string `json:"chatid,omitempty"`
 	RunTs               int64  `json:"runts,omitempty"`
 	ErrorMessage        string `json:"errormessage,omitempty"`
 	Approval            string `json:"approval,omitempty"`
@@ -501,6 +504,7 @@ func (m *UIMessage) GetContent() string {
 type WaveChatOpts struct {
 	ChatId               string
 	ClientId             string
+	TraceId              string
 	Config               AIOptsType
 	Tools                []ToolDefinition
 	SystemPrompt         []string

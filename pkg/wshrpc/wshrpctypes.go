@@ -341,7 +341,6 @@ type CommandEventReadHistoryData struct {
 	MaxItems int    `json:"maxitems"`
 }
 
-
 type CpuDataRequest struct {
 	Id    string `json:"id"`
 	Count int    `json:"count"`
@@ -661,10 +660,11 @@ type CommandTermGetScrollbackLinesData struct {
 }
 
 type CommandTermGetScrollbackLinesRtnData struct {
-	TotalLines  int      `json:"totallines"`
-	LineStart   int      `json:"linestart"`
-	Lines       []string `json:"lines"`
-	LastUpdated int64    `json:"lastupdated"`
+	TotalLines     int      `json:"totallines"`
+	LineStart      int      `json:"linestart"`
+	Lines          []string `json:"lines"`
+	LastUpdated    int64    `json:"lastupdated"`
+	ReadbackStatus string   `json:"readbackstatus,omitempty"`
 }
 
 type CommandTermUpdateAttachedJobData struct {

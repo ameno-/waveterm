@@ -53,7 +53,7 @@ func GetCaptureScreenshotToolDefinition(tabId string) uctypes.ToolDefinition {
 	return uctypes.ToolDefinition{
 		Name:        "capture_screenshot",
 		DisplayName: "Capture Screenshot",
-		Description: "Capture a screenshot of a widget and return it as an image",
+		Description: "Capture a screenshot of an open widget (by its 8-character widget_id) and return it as an image. Use this to see what is actually rendered when text tools are insufficient — e.g. a web page in a browser widget, a rendered preview, or a terminal UI. Only works on vision-capable models.",
 		ToolLogName: "gen:screenshot",
 		Strict:      true,
 		InputSchema: map[string]any{

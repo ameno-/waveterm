@@ -78,7 +78,7 @@ const InitPage = ({
     const label = telemetryEnabled ? "Enabled" : "Disabled";
 
     return (
-        <div className="flex flex-col h-full">
+        <div className="flex flex-col h-full" data-testid="wave-onboarding-modal">
             <header
                 className={`flex flex-col gap-2 border-b-0 p-0 ${isCompact ? "mt-1 mb-4" : "mb-9"} w-full unselectable flex-shrink-0`}
             >
@@ -168,6 +168,7 @@ const InitPage = ({
                             </div>
                             <label className="flex items-center gap-2 cursor-pointer text-secondary">
                                 <input
+                                    data-testid="wave-onboarding-telemetry-checkbox"
                                     type="checkbox"
                                     checked={telemetryEnabled}
                                     onChange={(e) => setTelemetry(e.target.checked)}
@@ -181,7 +182,7 @@ const InitPage = ({
             </OverlayScrollbarsComponent>
             <footer className={`unselectable flex-shrink-0 ${isCompact ? "mt-2" : "mt-5"}`}>
                 <div className="flex flex-row items-center justify-center [&>button]:!px-5 [&>button]:!py-2 [&>button]:text-sm [&>button:not(:first-child)]:ml-2.5">
-                    <Button className="font-[600]" onClick={acceptTos}>
+                    <Button className="font-[600]" data-testid="wave-onboarding-continue-button" onClick={acceptTos}>
                         Continue
                     </Button>
                 </div>

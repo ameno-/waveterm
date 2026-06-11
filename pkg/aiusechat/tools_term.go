@@ -100,6 +100,9 @@ func getTermScrollbackOutput(tabId string, widgetId string, rpcData wshrpc.Comma
 	if err != nil {
 		return nil, err
 	}
+	if result.ReadbackStatus != "" && result.ReadbackStatus != "ok" {
+		return nil, fmt.Errorf("terminal readback unavailable: %s", result.ReadbackStatus)
+	}
 
 	content := strings.Join(result.Lines, "\n")
 	var effectiveLineEnd int
@@ -243,9 +246,31 @@ func parseTermCommandOutputInput(input any) (*TermCommandOutputToolInput, error)
 }
 
 type TermSendCommandToolInput struct {
-	WidgetId       string `json:"widget_id"`
-	Command        string `json:"command"`
-	WaitForOutput  bool   `json:"wait_for_output,omitempty"`
+	WidgetId      string `json:"widget_id"`
+	Command       string `json:"command"`
+	WaitForOutput *bool  `json:"wait_for_output,omitempty"`
+}
+
+type TermSendCommandToolOutput struct {
+	Status         string                       `json:"status"`
+	Dispatch       string                       `json:"dispatch"`
+	Readback       string                       `json:"readback,omitempty"`
+	Message        string                       `json:"message,omitempty"`
+	WidgetId       string                       `json:"widget_id"`
+	BlockId        string                       `json:"block_id,omitempty"`
+	CommandPreview string                       `json:"command_preview,omitempty"`
+	ElapsedMs      int64                        `json:"elapsed_ms,omitempty"`
+	Polls          int                          `json:"polls,omitempty"`
+	Output         *TermGetScrollbackToolOutput `json:"output,omitempty"`
+}
+
+type termOutputWaitResult struct {
+	Output    *TermGetScrollbackToolOutput
+	Readback  string
+	Message   string
+	Polls     int
+	ElapsedMs int64
+	Err       error
 }
 
 func parseTermSendCommandInput(input any) (*TermSendCommandToolInput, error) {
@@ -267,6 +292,117 @@ func parseTermSendCommandInput(input any) (*TermSendCommandToolInput, error) {
 		return nil, fmt.Errorf("command is required")
 	}
 	return result, nil
+}
+
+// waitForTermOutput polls the terminal scrollback after a command is sent and
+// returns once the output has settled (or the shell reports the command
+// completed), up to a max wait. This is far more reliable than a fixed sleep,
+// especially for remote terminals where round-trip latency varies.
+func waitForTermOutput(tabId string, widgetId string, fullBlockId string, toolUseData *uctypes.UIMessageDataToolUse) termOutputWaitResult {
+	const (
+		maxWait       = 15 * time.Second
+		pollInterval  = 400 * time.Millisecond
+		stableReadsTo = 3 // ~1.2s of no change before we consider output settled
+	)
+
+	start := time.Now()
+	blockORef := waveobj.MakeORef(waveobj.OType_Block, fullBlockId)
+	deadline := time.Now().Add(maxWait)
+
+	// give the keystrokes time to reach the shell and start producing output
+	time.Sleep(500 * time.Millisecond)
+
+	var last *TermGetScrollbackToolOutput
+	var lastErr error
+	var prevContent string
+	stableReads := 0
+	sawRunning := false
+	polls := 0
+
+	for time.Now().Before(deadline) {
+		polls++
+		out, err := getTermScrollbackOutput(
+			tabId,
+			widgetId,
+			wshrpc.CommandTermGetScrollbackLinesData{LineStart: 0, LineEnd: 50},
+		)
+		if err != nil {
+			lastErr = err
+			traceAITool(toolUseData.TraceId, toolUseData.ChatId, "", toolUseData.ToolCallId, "terminal.readback.poll_error", map[string]any{
+				"widget_id": widgetId,
+				"block_id":  fullBlockId,
+				"poll":      polls,
+				"error":     safeTraceText(err.Error(), 500),
+			})
+			time.Sleep(pollInterval)
+			continue
+		}
+		last = out
+		lastErr = nil
+		traceAITool(toolUseData.TraceId, toolUseData.ChatId, "", toolUseData.ToolCallId, "terminal.readback.poll", map[string]any{
+			"widget_id":      widgetId,
+			"block_id":       fullBlockId,
+			"poll":           polls,
+			"total_lines":    out.TotalLines,
+			"returned_lines": out.ReturnedLines,
+			"last_updated":   out.SinceLastOutputSec,
+			"has_last_cmd":   out.LastCommand != nil,
+		})
+
+		rtInfo := wstore.GetRTInfo(blockORef)
+		if rtInfo != nil && rtInfo.ShellIntegration {
+			if rtInfo.ShellState == "running-command" {
+				sawRunning = true
+			} else if rtInfo.ShellState == "ready" && sawRunning {
+				return termOutputWaitResult{
+					Output:    out,
+					Readback:  "shell_completed",
+					Polls:     polls,
+					ElapsedMs: time.Since(start).Milliseconds(),
+				}
+			}
+		}
+
+		if out.Content == prevContent {
+			stableReads++
+			if stableReads >= stableReadsTo {
+				readback := "settled"
+				message := "Output settled, but shell completion was not observed."
+				if out.TotalLines == 0 && out.ReturnedLines == 0 {
+					readback = "empty_settled"
+					message = "Terminal readback returned no lines; command execution cannot be proven from output."
+				}
+				return termOutputWaitResult{
+					Output:    out,
+					Readback:  readback,
+					Message:   message,
+					Polls:     polls,
+					ElapsedMs: time.Since(start).Milliseconds(),
+				}
+			}
+		} else {
+			stableReads = 0
+			prevContent = out.Content
+		}
+		time.Sleep(pollInterval)
+	}
+
+	if last != nil {
+		return termOutputWaitResult{
+			Output:    last,
+			Readback:  "timeout_with_output",
+			Message:   "Timed out waiting for terminal output to settle; returning the latest observed output.",
+			Polls:     polls,
+			ElapsedMs: time.Since(start).Milliseconds(),
+		}
+	}
+	return termOutputWaitResult{
+		Readback:  "unavailable",
+		Message:   "Command was sent, but terminal output could not be read back.",
+		Polls:     polls,
+		ElapsedMs: time.Since(start).Milliseconds(),
+		Err:       lastErr,
+	}
 }
 
 func GetTermSendCommandToolDefinition(tabId string) uctypes.ToolDefinition {
@@ -305,23 +441,43 @@ func GetTermSendCommandToolDefinition(tabId string) uctypes.ToolDefinition {
 			return uctypes.ApprovalNeedsApproval
 		},
 		ToolAnyCallback: func(input any, toolUseData *uctypes.UIMessageDataToolUse) (any, error) {
+			start := time.Now()
 			parsed, err := parseTermSendCommandInput(input)
 			if err != nil {
 				return nil, err
 			}
+			traceAITool(toolUseData.TraceId, toolUseData.ChatId, "", toolUseData.ToolCallId, "terminal.command.parsed", map[string]any{
+				"widget_id":       parsed.WidgetId,
+				"command_preview": safeTraceText(parsed.Command, 200),
+				"command_len":     len(parsed.Command),
+				"wait_for_output": parsed.WaitForOutput == nil || *parsed.WaitForOutput,
+			})
 
 			ctx, cancelFn := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancelFn()
 
 			fullBlockId, err := wcore.ResolveBlockIdFromPrefix(ctx, tabId, parsed.WidgetId)
 			if err != nil {
+				traceAITool(toolUseData.TraceId, toolUseData.ChatId, "", toolUseData.ToolCallId, "terminal.block.resolve_error", map[string]any{
+					"widget_id": parsed.WidgetId,
+					"error":     safeTraceText(err.Error(), 500),
+				})
 				return nil, fmt.Errorf("terminal widget %q not found: %w", parsed.WidgetId, err)
 			}
+			traceAITool(toolUseData.TraceId, toolUseData.ChatId, "", toolUseData.ToolCallId, "terminal.block.resolved", map[string]any{
+				"widget_id": parsed.WidgetId,
+				"block_id":  fullBlockId,
+			})
 
 			inputBytes := []byte(parsed.Command + "\r")
 			inputData64 := base64.StdEncoding.EncodeToString(inputBytes)
 
 			rpcClient := wshclient.GetBareRpcClient()
+			traceAITool(toolUseData.TraceId, toolUseData.ChatId, "", toolUseData.ToolCallId, "terminal.controller_input.start", map[string]any{
+				"widget_id":   parsed.WidgetId,
+				"block_id":    fullBlockId,
+				"input_bytes": len(inputBytes),
+			})
 			err = wshclient.ControllerInputCommand(
 				rpcClient,
 				wshrpc.CommandBlockInputData{
@@ -331,27 +487,71 @@ func GetTermSendCommandToolDefinition(tabId string) uctypes.ToolDefinition {
 				&wshrpc.RpcOpts{},
 			)
 			if err != nil {
+				traceAITool(toolUseData.TraceId, toolUseData.ChatId, "", toolUseData.ToolCallId, "terminal.controller_input.error", map[string]any{
+					"widget_id": parsed.WidgetId,
+					"block_id":  fullBlockId,
+					"error":     safeTraceText(err.Error(), 500),
+				})
 				return nil, fmt.Errorf("failed to send command to terminal: %w", err)
 			}
+			traceAITool(toolUseData.TraceId, toolUseData.ChatId, "", toolUseData.ToolCallId, "terminal.controller_input.accepted", map[string]any{
+				"widget_id":  parsed.WidgetId,
+				"block_id":   fullBlockId,
+				"elapsed_ms": time.Since(start).Milliseconds(),
+			})
 
-			waitForOutput := parsed.WaitForOutput || true
+			waitForOutput := parsed.WaitForOutput == nil || *parsed.WaitForOutput
 			if waitForOutput {
-				time.Sleep(2 * time.Second)
-				output, err := getTermScrollbackOutput(
-					tabId,
-					parsed.WidgetId,
-					wshrpc.CommandTermGetScrollbackLinesData{
-						LineStart: 0,
-						LineEnd:   50,
-					},
-				)
-				if err != nil {
-					return map[string]any{"sent": true, "note": "command sent; could not read output"}, nil
+				waitResult := waitForTermOutput(tabId, parsed.WidgetId, fullBlockId, toolUseData)
+				status := "sent_unverified"
+				if waitResult.Readback == "shell_completed" || waitResult.Readback == "settled" {
+					status = "sent_observed"
 				}
-				return map[string]any{"sent": true, "output": output}, nil
+				if waitResult.Readback == "unavailable" || waitResult.Readback == "empty_settled" {
+					status = "sent_unverified"
+				}
+				message := waitResult.Message
+				if message == "" {
+					message = "Command was sent and terminal output was observed."
+				}
+				traceAITool(toolUseData.TraceId, toolUseData.ChatId, "", toolUseData.ToolCallId, "terminal.command.result", map[string]any{
+					"widget_id":  parsed.WidgetId,
+					"block_id":   fullBlockId,
+					"status":     status,
+					"readback":   waitResult.Readback,
+					"polls":      waitResult.Polls,
+					"elapsed_ms": waitResult.ElapsedMs,
+					"error": func() string {
+						if waitResult.Err == nil {
+							return ""
+						}
+						return safeTraceText(waitResult.Err.Error(), 500)
+					}(),
+				})
+				return TermSendCommandToolOutput{
+					Status:         status,
+					Dispatch:       "controller_input_accepted",
+					Readback:       waitResult.Readback,
+					Message:        message,
+					WidgetId:       parsed.WidgetId,
+					BlockId:        fullBlockId,
+					CommandPreview: safeTraceText(parsed.Command, 200),
+					ElapsedMs:      waitResult.ElapsedMs,
+					Polls:          waitResult.Polls,
+					Output:         waitResult.Output,
+				}, nil
 			}
 
-			return map[string]any{"sent": true}, nil
+			return TermSendCommandToolOutput{
+				Status:         "sent_unverified",
+				Dispatch:       "controller_input_accepted",
+				Readback:       "not_requested",
+				Message:        "Command was sent, but output readback was not requested.",
+				WidgetId:       parsed.WidgetId,
+				BlockId:        fullBlockId,
+				CommandPreview: safeTraceText(parsed.Command, 200),
+				ElapsedMs:      time.Since(start).Milliseconds(),
+			}, nil
 		},
 	}
 }

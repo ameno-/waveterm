@@ -79,6 +79,19 @@ func getWaveAISettings(premium bool, builderMode bool, rtInfo waveobj.ObjRTInfo,
 	if rtInfo.WaveAIMaxOutputTokens > 0 {
 		maxTokens = rtInfo.WaveAIMaxOutputTokens
 	}
+	if os.Getenv("WAVETERM_E2E_FAKE_AI") == "1" {
+		return &uctypes.AIOptsType{
+			Provider:      "e2e",
+			APIType:       uctypes.APIType_E2EFake,
+			Model:         "e2e-fake",
+			MaxTokens:     maxTokens,
+			ThinkingLevel: uctypes.ThinkingLevelMedium,
+			Verbosity:     uctypes.VerbosityLevelMedium,
+			AIMode:        "e2e-fake",
+			Endpoint:      "http://127.0.0.1/e2e-fake",
+			Capabilities:  []string{uctypes.AICapabilityTools},
+		}, nil
+	}
 	aiMode, config, err := resolveAIMode(aiModeName, premium)
 	if err != nil {
 		return nil, err
@@ -218,7 +231,7 @@ func updateToolUseDataInChat(backend UseChatBackend, chatOpts uctypes.WaveChatOp
 	}
 }
 
-func processToolCallInternal(backend UseChatBackend, toolCall uctypes.WaveToolCall, chatOpts uctypes.WaveChatOpts, toolDef *uctypes.ToolDefinition, sseHandler *sse.SSEHandlerCh) uctypes.AIToolResult {
+func processToolCallInternal(backend UseChatBackend, toolCall uctypes.WaveToolCall, chatOpts uctypes.WaveChatOpts, toolDef *uctypes.ToolDefinition, sseHandler *sse.SSEHandlerCh, stepId string) uctypes.AIToolResult {
 	if toolCall.ToolUseData == nil {
 		return uctypes.AIToolResult{
 			ToolName:  toolCall.Name,
@@ -257,11 +270,24 @@ func processToolCallInternal(backend UseChatBackend, toolCall uctypes.WaveToolCa
 
 	if toolCall.ToolUseData.Approval == uctypes.ApprovalNeedsApproval {
 		log.Printf("  waiting for approval...\n")
+		traceAITool(chatOpts.TraceId, chatOpts.ChatId, stepId, toolCall.ID, "tool.approval.wait", map[string]any{
+			"name": toolCall.Name,
+		})
 		approval, err := WaitForToolApproval(sseHandler.Context(), toolCall.ID)
 		if err != nil || approval == "" {
 			approval = uctypes.ApprovalCanceled
 		}
 		log.Printf("  approval result: %q\n", approval)
+		traceAITool(chatOpts.TraceId, chatOpts.ChatId, stepId, toolCall.ID, "tool.approval.result", map[string]any{
+			"name":     toolCall.Name,
+			"approval": approval,
+			"error": func() string {
+				if err == nil {
+					return ""
+				}
+				return safeTraceText(err.Error(), 500)
+			}(),
+		})
 		toolCall.ToolUseData.Approval = approval
 
 		if !toolCall.ToolUseData.IsApproved() {
@@ -300,18 +326,32 @@ func processToolCallInternal(backend UseChatBackend, toolCall uctypes.WaveToolCa
 	return result
 }
 
-func processToolCall(backend UseChatBackend, toolCall uctypes.WaveToolCall, chatOpts uctypes.WaveChatOpts, sseHandler *sse.SSEHandlerCh, metrics *uctypes.AIMetrics) uctypes.AIToolResult {
+func processToolCall(backend UseChatBackend, toolCall uctypes.WaveToolCall, chatOpts uctypes.WaveChatOpts, sseHandler *sse.SSEHandlerCh, metrics *uctypes.AIMetrics, stepId string) uctypes.AIToolResult {
 	inputJSON, _ := json.Marshal(toolCall.Input)
 	logutil.DevPrintf("TOOLUSE name=%s id=%s input=%s approval=%q\n", toolCall.Name, toolCall.ID, utilfn.TruncateString(string(inputJSON), 40), toolCall.ToolUseData.Approval)
+	traceAITool(chatOpts.TraceId, chatOpts.ChatId, stepId, toolCall.ID, "tool.start", map[string]any{
+		"name":     toolCall.Name,
+		"input":    safeTraceText(string(inputJSON), 500),
+		"approval": toolCall.ToolUseData.Approval,
+	})
 
 	toolDef := chatOpts.GetToolDefinition(toolCall.Name)
-	result := processToolCallInternal(backend, toolCall, chatOpts, toolDef, sseHandler)
+	result := processToolCallInternal(backend, toolCall, chatOpts, toolDef, sseHandler, stepId)
 
 	if result.ErrorText != "" {
 		log.Printf("  error=%s\n", result.ErrorText)
 		metrics.ToolUseErrorCount++
+		traceAITool(chatOpts.TraceId, chatOpts.ChatId, stepId, toolCall.ID, "tool.error", map[string]any{
+			"name":  toolCall.Name,
+			"error": safeTraceText(result.ErrorText, 500),
+		})
 	} else {
 		log.Printf("  result=%s\n", utilfn.TruncateString(result.Text, 40))
+		traceAITool(chatOpts.TraceId, chatOpts.ChatId, stepId, toolCall.ID, "tool.complete", map[string]any{
+			"name":       toolCall.Name,
+			"result_len": len(result.Text),
+			"result":     safeTraceText(result.Text, 500),
+		})
 	}
 
 	if toolDef != nil && toolDef.ToolLogName != "" {
@@ -326,7 +366,7 @@ func processToolCall(backend UseChatBackend, toolCall uctypes.WaveToolCall, chat
 	return result
 }
 
-func processAllToolCalls(backend UseChatBackend, stopReason *uctypes.WaveStopReason, chatOpts uctypes.WaveChatOpts, sseHandler *sse.SSEHandlerCh, metrics *uctypes.AIMetrics) {
+func processAllToolCalls(backend UseChatBackend, stopReason *uctypes.WaveStopReason, chatOpts uctypes.WaveChatOpts, sseHandler *sse.SSEHandlerCh, metrics *uctypes.AIMetrics, stepId string) {
 	// Create and send all data-tooluse packets at the beginning
 	for i := range stopReason.ToolCalls {
 		toolCall := &stopReason.ToolCalls[i]
@@ -341,10 +381,18 @@ func processAllToolCalls(backend UseChatBackend, stopReason *uctypes.WaveStopRea
 		toolUseData := aiutil.CreateToolUseData(toolCall.ID, toolCall.Name, argsJSON, chatOpts)
 		stopReason.ToolCalls[i].ToolUseData = &toolUseData
 		log.Printf("AI data-tooluse %s\n", toolCall.ID)
+		traceAITool(chatOpts.TraceId, chatOpts.ChatId, stepId, toolCall.ID, "tool.ui.created", map[string]any{
+			"name":     toolCall.Name,
+			"approval": toolUseData.Approval,
+			"desc":     toolUseData.ToolDesc,
+		})
 		_ = sseHandler.AiMsgData("data-tooluse", toolCall.ID, toolUseData)
 		updateToolUseDataInChat(backend, chatOpts, toolCall.ID, toolUseData)
 		if toolUseData.Approval == uctypes.ApprovalNeedsApproval {
-			RegisterToolApproval(toolCall.ID, sseHandler)
+			RegisterToolApproval(chatOpts.TraceId, chatOpts.ChatId, toolCall.ID, sseHandler)
+			traceAITool(chatOpts.TraceId, chatOpts.ChatId, stepId, toolCall.ID, "tool.approval.registered", map[string]any{
+				"name": toolCall.Name,
+			})
 		}
 	}
 	// At this point, all ToolCalls are guaranteed to have non-nil ToolUseData
@@ -355,7 +403,7 @@ func processAllToolCalls(backend UseChatBackend, stopReason *uctypes.WaveStopRea
 			log.Printf("AI tool processing stopped: %v\n", sseHandler.Err())
 			break
 		}
-		result := processToolCall(backend, toolCall, chatOpts, sseHandler, metrics)
+		result := processToolCall(backend, toolCall, chatOpts, sseHandler, metrics, stepId)
 		toolResults = append(toolResults, result)
 	}
 
@@ -366,6 +414,11 @@ func processAllToolCalls(backend UseChatBackend, stopReason *uctypes.WaveStopRea
 		hasResult := i < len(toolResults)
 		shouldRemove := !hasResult || (toolCall.ToolUseData != nil && toolCall.ToolUseData.Approval == uctypes.ApprovalCanceled)
 		if shouldRemove {
+			traceAITool(chatOpts.TraceId, chatOpts.ChatId, stepId, toolCall.ID, "tool.removed", map[string]any{
+				"name":       toolCall.Name,
+				"has_result": hasResult,
+				"approval":   toolCall.ToolUseData.Approval,
+			})
 			backend.RemoveToolUseCall(chatOpts.ChatId, toolCall.ID)
 		} else if hasResult {
 			filteredResults = append(filteredResults, toolResults[i])
@@ -391,6 +444,14 @@ func RunAIChat(ctx context.Context, sseHandler *sse.SSEHandlerCh, backend UseCha
 		return nil, fmt.Errorf("chat %s is already running", chatOpts.ChatId)
 	}
 	defer activeChats.Delete(chatOpts.ChatId)
+	traceAI(chatOpts.TraceId, chatOpts.ChatId, "chat.run.start", map[string]any{
+		"api_type":      chatOpts.Config.APIType,
+		"model":         chatOpts.Config.Model,
+		"provider":      chatOpts.Config.Provider,
+		"widget_access": chatOpts.WidgetAccess,
+		"tab_id":        chatOpts.TabId,
+		"builder_id":    chatOpts.BuilderId,
+	})
 
 	stepNum := chatstore.DefaultChatStore.CountUserMessages(chatOpts.ChatId)
 	aiProvider := chatOpts.Config.Provider
@@ -415,12 +476,27 @@ func RunAIChat(ctx context.Context, sseHandler *sse.SSEHandlerCh, backend UseCha
 	firstStep := true
 	var cont *uctypes.WaveContinueResponse
 	for {
+		stepId := uuid.NewString()
 		if chatOpts.TabStateGenerator != nil {
 			tabState, tabTools, tabId, tabErr := chatOpts.TabStateGenerator()
 			if tabErr == nil {
 				chatOpts.TabState = tabState
 				chatOpts.TabTools = tabTools
 				chatOpts.TabId = tabId
+				toolNames := make([]string, 0, len(tabTools))
+				for _, tool := range tabTools {
+					toolNames = append(toolNames, tool.Name)
+				}
+				traceAIStep(chatOpts.TraceId, chatOpts.ChatId, stepId, "tabstate.generated", map[string]any{
+					"tab_id":         tabId,
+					"tabstate_len":   len(tabState),
+					"tab_tool_count": len(tabTools),
+					"tab_tools":      toolNames,
+				})
+			} else {
+				traceAIStep(chatOpts.TraceId, chatOpts.ChatId, stepId, "tabstate.error", map[string]any{
+					"error": safeTraceText(tabErr.Error(), 500),
+				})
 			}
 		}
 		if chatOpts.BuilderAppGenerator != nil {
@@ -431,6 +507,15 @@ func RunAIChat(ctx context.Context, sseHandler *sse.SSEHandlerCh, backend UseCha
 				chatOpts.PlatformInfo = platformInfo
 			}
 		}
+		traceAIStep(chatOpts.TraceId, chatOpts.ChatId, stepId, "provider.step.start", map[string]any{
+			"continue_from": func() string {
+				if cont == nil {
+					return ""
+				}
+				return string(cont.ContinueFromKind)
+			}(),
+			"tool_count": len(chatOpts.Tools) + len(chatOpts.TabTools),
+		})
 		stopReason, rtnMessages, err := runAIChatStep(ctx, sseHandler, backend, chatOpts, cont)
 		metrics.RequestCount++
 		if chatOpts.Config.IsWaveProxy() {
@@ -441,6 +526,13 @@ func RunAIChat(ctx context.Context, sseHandler *sse.SSEHandlerCh, backend UseCha
 		}
 		if stopReason != nil {
 			logutil.DevPrintf("stopreason: %s (%s) (%s) (%s)\n", stopReason.Kind, stopReason.ErrorText, stopReason.ErrorType, stopReason.RawReason)
+			traceAIStep(chatOpts.TraceId, chatOpts.ChatId, stepId, "provider.step.stop", map[string]any{
+				"kind":       stopReason.Kind,
+				"raw_reason": stopReason.RawReason,
+				"error_type": stopReason.ErrorType,
+				"error_text": safeTraceText(stopReason.ErrorText, 500),
+				"tool_calls": len(stopReason.ToolCalls),
+			})
 		}
 		if len(rtnMessages) > 0 {
 			usage := getUsage(rtnMessages)
@@ -454,10 +546,18 @@ func RunAIChat(ctx context.Context, sseHandler *sse.SSEHandlerCh, backend UseCha
 		}
 		if firstStep && err != nil {
 			metrics.HadError = true
+			traceAIStep(chatOpts.TraceId, chatOpts.ChatId, stepId, "provider.step.error", map[string]any{
+				"first_step": true,
+				"error":      safeTraceText(err.Error(), 500),
+			})
 			return metrics, fmt.Errorf("failed to stream %s chat: %w", chatOpts.Config.APIType, err)
 		}
 		if err != nil {
 			metrics.HadError = true
+			traceAIStep(chatOpts.TraceId, chatOpts.ChatId, stepId, "provider.step.error", map[string]any{
+				"first_step": false,
+				"error":      safeTraceText(err.Error(), 500),
+			})
 			_ = sseHandler.AiMsgError(err.Error())
 			_ = sseHandler.AiMsgFinish("", nil)
 			break
@@ -480,7 +580,7 @@ func RunAIChat(ctx context.Context, sseHandler *sse.SSEHandlerCh, backend UseCha
 		}
 		if stopReason != nil && stopReason.Kind == uctypes.StopKindToolUse {
 			metrics.ToolUseCount += len(stopReason.ToolCalls)
-			processAllToolCalls(backend, stopReason, chatOpts, sseHandler, metrics)
+			processAllToolCalls(backend, stopReason, chatOpts, sseHandler, metrics, stepId)
 			cont = &uctypes.WaveContinueResponse{
 				Model:            chatOpts.Config.Model,
 				ContinueFromKind: uctypes.StopKindToolUse,
@@ -489,6 +589,12 @@ func RunAIChat(ctx context.Context, sseHandler *sse.SSEHandlerCh, backend UseCha
 		}
 		break
 	}
+	traceAI(chatOpts.TraceId, chatOpts.ChatId, "chat.run.complete", map[string]any{
+		"requests":    metrics.RequestCount,
+		"tool_uses":   metrics.ToolUseCount,
+		"tool_errors": metrics.ToolUseErrorCount,
+		"had_error":   metrics.HadError,
+	})
 	return metrics, nil
 }
 
@@ -548,6 +654,15 @@ func ResolveToolCall(toolDef *uctypes.ToolDefinition, toolCall uctypes.WaveToolC
 
 func WaveAIPostMessageWrap(ctx context.Context, sseHandler *sse.SSEHandlerCh, message *uctypes.AIMessage, chatOpts uctypes.WaveChatOpts) error {
 	startTime := time.Now()
+	if chatOpts.TraceId == "" {
+		chatOpts.TraceId = newAITraceId()
+	}
+	traceAI(chatOpts.TraceId, chatOpts.ChatId, "chat.post.start", map[string]any{
+		"message_id":    message.MessageId,
+		"part_count":    len(message.Parts),
+		"widget_access": chatOpts.WidgetAccess,
+		"aimode":        chatOpts.Config.AIMode,
+	})
 
 	// Convert AIMessage to native chat message using backend
 	backend, err := GetBackendByAPIType(chatOpts.Config.APIType)
@@ -556,11 +671,19 @@ func WaveAIPostMessageWrap(ctx context.Context, sseHandler *sse.SSEHandlerCh, me
 	}
 	convertedMessage, err := backend.ConvertAIMessageToNativeChatMessage(*message)
 	if err != nil {
+		traceAI(chatOpts.TraceId, chatOpts.ChatId, "chat.post.error", map[string]any{
+			"stage": "convert_message",
+			"error": safeTraceText(err.Error(), 500),
+		})
 		return fmt.Errorf("message conversion failed: %w", err)
 	}
 
 	// Post message to chat store
 	if err := chatstore.DefaultChatStore.PostMessage(chatOpts.ChatId, &chatOpts.Config, convertedMessage); err != nil {
+		traceAI(chatOpts.TraceId, chatOpts.ChatId, "chat.post.error", map[string]any{
+			"stage": "store_message",
+			"error": safeTraceText(err.Error(), 500),
+		})
 		return fmt.Errorf("failed to store message: %w", err)
 	}
 
@@ -584,8 +707,23 @@ func WaveAIPostMessageWrap(ctx context.Context, sseHandler *sse.SSEHandlerCh, me
 		log.Printf("WaveAI call metrics: requests=%d tools=%d premium=%d proxy=%d images=%d pdfs=%d textdocs=%d textlen=%d duration=%dms error=%v\n",
 			metrics.RequestCount, metrics.ToolUseCount, metrics.PremiumReqCount, metrics.ProxyReqCount,
 			metrics.ImageCount, metrics.PDFCount, metrics.TextDocCount, metrics.TextLen, metrics.RequestDuration, metrics.HadError)
+		traceAI(chatOpts.TraceId, chatOpts.ChatId, "chat.post.metrics", map[string]any{
+			"requests":    metrics.RequestCount,
+			"tool_uses":   metrics.ToolUseCount,
+			"tool_errors": metrics.ToolUseErrorCount,
+			"duration_ms": metrics.RequestDuration,
+			"had_error":   metrics.HadError,
+		})
 
 		sendAIMetricsTelemetry(ctx, metrics)
+	}
+	if err != nil {
+		traceAI(chatOpts.TraceId, chatOpts.ChatId, "chat.post.error", map[string]any{
+			"stage": "run_chat",
+			"error": safeTraceText(err.Error(), 500),
+		})
+	} else {
+		traceAI(chatOpts.TraceId, chatOpts.ChatId, "chat.post.complete", nil)
 	}
 	return err
 }
@@ -686,6 +824,7 @@ func WaveAIPostMessageHandler(w http.ResponseWriter, r *http.Request) {
 	chatOpts := uctypes.WaveChatOpts{
 		ChatId:               req.ChatID,
 		ClientId:             wstore.GetClientId(),
+		TraceId:              newAITraceId(),
 		Config:               *aiOpts,
 		WidgetAccess:         req.WidgetAccess,
 		AllowNativeWebSearch: true,
@@ -693,6 +832,21 @@ func WaveAIPostMessageHandler(w http.ResponseWriter, r *http.Request) {
 		BuilderAppId:         req.BuilderAppId,
 	}
 	chatOpts.SystemPrompt = getSystemPrompt(chatOpts.Config.APIType, chatOpts.Config.Model, chatOpts.BuilderId != "", chatOpts.Config.HasCapability(uctypes.AICapabilityTools), chatOpts.WidgetAccess)
+	traceAI(chatOpts.TraceId, chatOpts.ChatId, "chat.request.accepted", map[string]any{
+		"tab_id":         req.TabId,
+		"builder_id":     req.BuilderId,
+		"builder_app_id": req.BuilderAppId,
+		"widget_access":  req.WidgetAccess,
+		"api_type":       chatOpts.Config.APIType,
+		"model":          chatOpts.Config.Model,
+		"provider":       chatOpts.Config.Provider,
+		"trace_log":      aiTraceLogPath(),
+	})
+	if chatOpts.BuilderId == "" {
+		if agentsCtx := LoadAgentsContext(r.Context(), req.TabId, req.WidgetAccess); agentsCtx != "" {
+			chatOpts.SystemPrompt = append(chatOpts.SystemPrompt, agentsCtx)
+		}
+	}
 
 	if req.TabId != "" {
 		chatOpts.TabStateGenerator = func() (string, []uctypes.ToolDefinition, string, error) {

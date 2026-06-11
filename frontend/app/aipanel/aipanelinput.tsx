@@ -146,6 +146,7 @@ export const AIPanelInput = memo(({ onSubmit, status, model }: AIPanelInputProps
                 <div className="relative">
                     <textarea
                         ref={textareaRef}
+                        data-testid="wave-ai-input"
                         value={input}
                         onChange={(e) => setInput(e.target.value)}
                         onKeyDown={handleKeyDown}
@@ -161,6 +162,7 @@ export const AIPanelInput = memo(({ onSubmit, status, model }: AIPanelInputProps
                     <Tooltip content="Attach files" placement="top" divClassName="absolute bottom-6.5 right-1">
                         <button
                             type="button"
+                            data-testid="wave-ai-attach-button"
                             onClick={handleUploadClick}
                             className={cn(
                                 "w-5 h-5 transition-colors flex items-center justify-center text-gray-400 hover:text-accent cursor-pointer"
@@ -173,6 +175,7 @@ export const AIPanelInput = memo(({ onSubmit, status, model }: AIPanelInputProps
                         <Tooltip content="Stop Response" placement="top" divClassName="absolute bottom-1.5 right-1">
                             <button
                                 type="button"
+                                data-testid="wave-ai-stop-button"
                                 onClick={() => model.stopResponse()}
                                 className={cn(
                                     "w-5 h-5 transition-colors flex items-center justify-center",
@@ -186,6 +189,7 @@ export const AIPanelInput = memo(({ onSubmit, status, model }: AIPanelInputProps
                         <Tooltip content="Send message (Enter)" placement="top" divClassName="absolute bottom-1.5 right-1">
                             <button
                                 type="submit"
+                                data-testid="wave-ai-send-button"
                                 disabled={status !== "ready" || !input.trim()}
                                 className={cn(
                                     "w-5 h-5 transition-colors flex items-center justify-center",

@@ -242,6 +242,8 @@ func CreateToolUseData(toolCallID, toolName string, arguments string, chatOpts u
 		ToolCallId: toolCallID,
 		ToolName:   toolName,
 		Status:     uctypes.ToolUseStatusPending,
+		TraceId:    chatOpts.TraceId,
+		ChatId:     chatOpts.ChatId,
 	}
 
 	toolDef := chatOpts.GetToolDefinition(toolName)

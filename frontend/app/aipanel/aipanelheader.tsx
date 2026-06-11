@@ -23,6 +23,7 @@ export const AIPanelHeader = memo(() => {
         <div
             className="py-2 pl-3 pr-1 @xs:p-2 @xs:pl-4 border-b border-gray-600 flex items-center justify-between min-w-0"
             onContextMenu={handleContextMenu}
+            data-testid="wave-ai-header"
         >
             <h2 className="text-white text-sm @xs:text-lg font-semibold flex items-center gap-2 flex-shrink-0 whitespace-nowrap">
                 <i className="fa fa-sparkles text-accent"></i>
@@ -35,6 +36,7 @@ export const AIPanelHeader = memo(() => {
                         <span className="text-gray-300 @xs:hidden mr-1 text-[12px]">Context</span>
                         <span className="text-gray-300 hidden @xs:inline mr-2 text-[12px]">Widget Context</span>
                         <button
+                            data-testid="wave-ai-widget-context-toggle"
                             onClick={() => {
                                 model.setWidgetAccess(!widgetAccess);
                                 setTimeout(() => {
@@ -63,6 +65,7 @@ export const AIPanelHeader = memo(() => {
                 )}
 
                 <button
+                    data-testid="wave-ai-more-options-button"
                     onClick={handleKebabClick}
                     className="text-gray-400 hover:text-white cursor-pointer transition-colors p-1 rounded flex-shrink-0 ml-2 focus:outline-none"
                     title="More options"

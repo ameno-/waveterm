@@ -17,6 +17,8 @@ type WaveUIDataTypes = {
         toolname: string;
         tooldesc: string;
         status: "pending" | "error" | "completed";
+        traceid?: string;
+        chatid?: string;
         runts?: number;
         errormessage?: string;
         approval?: "needs-approval" | "user-approved" | "user-denied" | "auto-approved" | "timeout";

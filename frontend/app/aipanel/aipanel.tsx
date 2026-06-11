@@ -578,6 +578,7 @@ const AIPanelComponentInner = memo(({ roundTopLeft }: AIPanelComponentInnerProps
             onClick={handleClick}
             inert={!isPanelVisible ? true : undefined}
             data-aipanel="true"
+            data-testid="wave-ai-panel"
         >
             <ConfigChangeModeFixer />
             {(isDragOver || isReactDndDragOver) && allowAccess && <AIDragOverlay />}

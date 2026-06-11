@@ -13,6 +13,9 @@ import (
 
 type ApprovalRequest struct {
 	approval       string
+	traceId        string
+	chatId         string
+	toolCallId     string
 	done           bool
 	doneChan       chan struct{}
 	mu             sync.Mutex
@@ -29,6 +32,9 @@ func (req *ApprovalRequest) updateApproval(approval string) {
 
 	req.approval = approval
 	req.done = true
+	traceAITool(req.traceId, req.chatId, "", req.toolCallId, "tool.approval.updated", map[string]any{
+		"approval": approval,
+	})
 
 	if req.onCloseUnregFn != nil {
 		req.onCloseUnregFn()
@@ -69,9 +75,12 @@ func getToolApprovalRequest(toolCallId string) (*ApprovalRequest, bool) {
 	return req, exists
 }
 
-func RegisterToolApproval(toolCallId string, sseHandler *sse.SSEHandlerCh) {
+func RegisterToolApproval(traceId string, chatId string, toolCallId string, sseHandler *sse.SSEHandlerCh) {
 	req := &ApprovalRequest{
-		doneChan: make(chan struct{}),
+		traceId:    traceId,
+		chatId:     chatId,
+		toolCallId: toolCallId,
+		doneChan:   make(chan struct{}),
 	}
 
 	onCloseId := sseHandler.RegisterOnClose(func() {

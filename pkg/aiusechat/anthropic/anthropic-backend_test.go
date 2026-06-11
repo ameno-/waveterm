@@ -4,6 +4,9 @@
 package anthropic
 
 import (
+	"context"
+	"encoding/json"
+	"io"
 	"testing"
 
 	"github.com/wavetermdev/waveterm/pkg/aiusechat/chatstore"
@@ -68,6 +71,72 @@ func TestConvertPartsToAnthropicBlocks_SkipsUnknownTypes(t *testing.T) {
 	block2 := blocks[1]
 	if block2.Text != "Another valid text" {
 		t.Errorf("expected second text 'Another valid text', got %v", block2.Text)
+	}
+}
+
+func TestBuildAnthropicHTTPRequestNativeWebSearchOnlyForWaveProvider(t *testing.T) {
+	msgs := []anthropicInputMessage{
+		{
+			Role: "user",
+			Content: []anthropicMessageContentBlock{
+				{Type: "text", Text: "hello"},
+			},
+		},
+	}
+	tool := uctypes.ToolDefinition{
+		Name:        "read_dir",
+		Description: "Read a directory",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"path": map[string]any{"type": "string"}},
+			"required":   []string{"path"},
+		},
+	}
+
+	for _, tc := range []struct {
+		name          string
+		provider      string
+		wantWebSearch bool
+	}{
+		{name: "custom", provider: uctypes.AIProvider_Custom, wantWebSearch: false},
+		{name: "wave", provider: uctypes.AIProvider_Wave, wantWebSearch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := buildAnthropicHTTPRequest(context.Background(), msgs, uctypes.WaveChatOpts{
+				ClientId:             "client-1",
+				AllowNativeWebSearch: true,
+				Config: uctypes.AIOptsType{
+					Provider:  tc.provider,
+					Model:     "test-model",
+					Endpoint:  "https://example.test/v1/messages",
+					APIToken:  "token",
+					MaxTokens: 1024,
+				},
+				Tools: []uctypes.ToolDefinition{tool},
+			})
+			if err != nil {
+				t.Fatalf("build request: %v", err)
+			}
+			body, err := io.ReadAll(req.Body)
+			if err != nil {
+				t.Fatalf("read body: %v", err)
+			}
+			var payload struct {
+				Tools []map[string]any `json:"tools"`
+			}
+			if err := json.Unmarshal(body, &payload); err != nil {
+				t.Fatalf("unmarshal body: %v", err)
+			}
+			hasWebSearch := false
+			for _, item := range payload.Tools {
+				if item["name"] == "web_search" {
+					hasWebSearch = true
+				}
+			}
+			if hasWebSearch != tc.wantWebSearch {
+				t.Fatalf("web_search present=%v, want %v; tools=%#v", hasWebSearch, tc.wantWebSearch, payload.Tools)
+			}
+		})
 	}
 }
 

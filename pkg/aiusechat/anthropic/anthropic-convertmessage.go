@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -130,7 +132,7 @@ func buildAnthropicHTTPRequest(ctx context.Context, msgs []anthropicInputMessage
 		cleanedTool := tool.Clean()
 		reqBody.Tools = append(reqBody.Tools, cleanedTool)
 	}
-	if chatOpts.AllowNativeWebSearch {
+	if chatOpts.AllowNativeWebSearch && opts.Provider == uctypes.AIProvider_Wave {
 		reqBody.Tools = append(reqBody.Tools, &anthropicWebSearchTool{Type: "web_search_20250305", Name: "web_search"})
 	}
 
@@ -146,7 +148,7 @@ func buildAnthropicHTTPRequest(ctx context.Context, msgs []anthropicInputMessage
 		for _, tool := range chatOpts.TabTools {
 			toolNames = append(toolNames, tool.Name)
 		}
-		if chatOpts.AllowNativeWebSearch {
+		if chatOpts.AllowNativeWebSearch && opts.Provider == uctypes.AIProvider_Wave {
 			toolNames = append(toolNames, "web_search[server]")
 		}
 		logutil.DevPrintf("tools: %s\n", strings.Join(toolNames, ", "))
@@ -160,6 +162,11 @@ func buildAnthropicHTTPRequest(ctx context.Context, msgs []anthropicInputMessage
 	err := encoder.Encode(reqBody)
 	if err != nil {
 		return nil, err
+	}
+	if wavebase.IsDevMode() && opts.Provider == uctypes.AIProvider_Custom && os.Getenv("WAVETERM_AI_DEBUG_REQUESTS") == "1" {
+		debugPath := filepath.Join(wavebase.GetWaveConfigDir(), "logs", "ai-anthropic-request-debug.json")
+		_ = os.MkdirAll(filepath.Dir(debugPath), 0700)
+		_ = os.WriteFile(debugPath, buf.Bytes(), 0600)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &buf)
 	if err != nil {

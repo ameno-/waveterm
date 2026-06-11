@@ -116,6 +116,7 @@ export class TermWshClient extends WshClient {
                 linestart: data.linestart,
                 lines: [],
                 lastupdated: 0,
+                readbackstatus: "frontend_unavailable",
             };
         }
 
@@ -168,6 +169,7 @@ export class TermWshClient extends WshClient {
                 linestart: returnStartLine,
                 lines: returnLines,
                 lastupdated: termWrap.lastUpdated,
+                readbackstatus: "ok",
             };
         }
 
@@ -183,6 +185,7 @@ export class TermWshClient extends WshClient {
             linestart: startLine,
             lines: lines,
             lastupdated: termWrap.lastUpdated,
+            readbackstatus: "ok",
         };
     }
 }

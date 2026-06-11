@@ -379,17 +379,21 @@ async function appMain() {
         electronApp.disableHardwareAcceleration();
     }
     const startTs = Date.now();
-    const instanceLock = electronApp.requestSingleInstanceLock();
-    if (!instanceLock) {
-        console.log("waveterm-app could not get single-instance-lock, shutting down");
-        setUserConfirmedQuit(true);
-        electronApp.quit();
-        return;
+    if (!process.env.WAVETERM_E2E) {
+        const instanceLock = electronApp.requestSingleInstanceLock();
+        if (!instanceLock) {
+            console.log("waveterm-app could not get single-instance-lock, shutting down");
+            setUserConfirmedQuit(true);
+            electronApp.quit();
+            return;
+        }
+        electronApp.on("second-instance", (_event, argv, workingDirectory) => {
+            console.log("second-instance event, argv:", argv, "workingDirectory:", workingDirectory);
+            fireAndForget(createNewWaveWindow);
+        });
+    } else {
+        console.log("WAVETERM_E2E set, skipping single-instance lock");
     }
-    electronApp.on("second-instance", (_event, argv, workingDirectory) => {
-        console.log("second-instance event, argv:", argv, "workingDirectory:", workingDirectory);
-        fireAndForget(createNewWaveWindow);
-    });
     try {
         await runWaveSrv(handleWSEvent);
     } catch (e) {

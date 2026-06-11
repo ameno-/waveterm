@@ -6,6 +6,7 @@ package aiusechat
 import (
 	"context"
 	"fmt"
+	"log"
 	"os/user"
 	"strings"
 
@@ -157,8 +158,7 @@ func GenerateTabStateAndTools(ctx context.Context, tabid string, widgetAccess bo
 		}
 	}
 	tabState := GenerateCurrentTabStatePrompt(blocks, widgetAccess)
-	// for debugging
-	// log.Printf("TABPROMPT %s\n", tabState)
+	log.Printf("TABPROMPT widgetAccess=%v blocks=%d >>>\n%s\n<<< TABPROMPT\n", widgetAccess, len(blocks), tabState)
 	var tools []uctypes.ToolDefinition
 	if widgetAccess {
 		// Only add screenshot tool for:
